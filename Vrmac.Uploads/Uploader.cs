@@ -134,7 +134,7 @@ public sealed class Uploader
 	RentedArray handleUploadSync( ReadResult rr, IPAddress ip )
 	{
 		if( rr.Buffer.Length < cbUploadRequest )
-			return failUpload( ip );
+			return failUpload( ip, "buffer length is too small" );
 
 		// The magic number is 136 bytes, small enough to stack allocate
 		Span<byte> span = stackalloc byte[ cbUploadRequest ];
@@ -143,16 +143,18 @@ public sealed class Uploader
 		Debug.Assert( idUploadRequest == new Guid( span.Slice( 32, 16 ) ) );
 
 		if( !UploaderUtils.verifyHash( span ) )
-			return failUpload( ip );
+			return failUpload( ip, "hash mismatch" );
 
 		long length = BitConverter.ToInt64( span.Slice( 128 ) );
-		if( length < limits.minUploadSize || length > limits.maxUploadSize )
-			return failUpload( ip );
+		if( length < limits.minUploadSize )
+			return failUpload( ip, "file length is below the minimum" );
+		if( length > limits.maxUploadSize )
+			return failUpload( ip, "file length is above the maximum" );
 		string name = Base64Url.EncodeToString( span.Slice( 64, 64 ) );
 
 		OffsetOrStatus offset = storage.uploadOffset( name, length );
 		if( offset.status is HttpStatusCode statusCode )
-			return failUpload( ip, statusCode );
+			return failUpload( ip, statusCode, "storage.uploadOffset failed" );
 
 		byte[]? signature = null;
 		ushort signatureLength = 0;
@@ -163,7 +165,7 @@ public sealed class Uploader
 				signature = identityKey.SignData( nonce, HashAlgorithmName.SHA256 );
 
 			if( signature.Length > ushort.MaxValue )
-				return failUpload( ip, HttpStatusCode.InternalServerError );
+				return failUpload( ip, HttpStatusCode.InternalServerError, "the signature is unrealistically large" );
 			signatureLength = (ushort)signature.Length;
 		}
 
@@ -194,9 +196,13 @@ public sealed class Uploader
 		}
 	}
 
-	RentedArray failUpload( IPAddress ip, HttpStatusCode code = HttpStatusCode.BadRequest )
+	RentedArray failUpload( IPAddress ip, string why ) =>
+		failUpload( ip, HttpStatusCode.BadRequest, why );
+
+	RentedArray failUpload( IPAddress ip, HttpStatusCode code, string why )
 	{
-		host.logMessage( "upload", Storage.E_INVALIDARG, code.ToString(), ip );
+		string message = $"{code}: {why}";
+		host.logMessage( "upload", Storage.E_INVALIDARG, message, ip );
 		return new RentedArray( code );
 	}
 
